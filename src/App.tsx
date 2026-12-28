@@ -4,6 +4,7 @@ import {
   Download,
   Film,
   Map as MapIcon,
+  MapPin,
   Pause,
   Play,
   RotateCcw,
@@ -20,13 +21,14 @@ import {
   type DistanceUnit,
   type MapStyleMode,
   type ParsedTimeline,
+  type TimelineVisit,
   type TrailStyle,
   type VideoExportConfig,
 } from './types/timeline';
 import { createSyntheticTestTrack, parseTimelineJson } from './lib/timelineParser';
 import { getMapViewport } from './lib/videoRenderer';
 import { exportCanvasSnapshotPng, exportTimelineVideo, type ExportResult } from './lib/videoExporter';
-import { InteractiveGoogleMap } from './components/InteractiveGoogleMap';
+import { InteractiveGoogleMap, type LiveMapType } from './components/InteractiveGoogleMap';
 import { VideoStudioCanvas } from './components/VideoStudioCanvas';
 import { DropZoneModal } from './components/DropZoneModal';
 
@@ -51,22 +53,26 @@ function formatDist(km: number, unit: DistanceUnit): string {
 
 export default function App() {
   const [timeline, setTimeline] = useState<ParsedTimeline>(() => createSyntheticTestTrack());
-  const [viewMode, setViewMode] = useState<'studio' | 'google-map'>('studio');
+  // Default directly to real Interactive Google Maps showing animated movement + stop pop-ups
+  const [viewMode, setViewMode] = useState<'studio' | 'google-map'>('google-map');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
-  // Playback state
-  const [progress, setProgress] = useState(0.62);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [speedMultiplier, setSpeedMultiplier] = useState(1);
-  const [followCamera, setFollowCamera] = useState(false);
+  // Playback state — start animating smoothly right away
+  const [progress, setProgress] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [speedMultiplier, setSpeedMultiplier] = useState(0.75);
+  const [followCamera, setFollowCamera] = useState(true);
+  const [showAutoPopups, setShowAutoPopups] = useState(true);
+  const [liveMapType, setLiveMapType] = useState<LiveMapType>('hybrid');
+  const [activeVisitId, setActiveVisitId] = useState<string | null>(null);
 
   // Export & visual configuration
   const [aspectPreset, setAspectPreset] = useState<AspectPreset>('landscape-720');
-  const [durationSeconds, setDurationSeconds] = useState(12);
+  const [durationSeconds, setDurationSeconds] = useState(18);
   const [fps, setFps] = useState<24 | 30 | 60>(30);
-  const [mapStyle, setMapStyle] = useState<MapStyleMode>('google-dark');
+  const [mapStyle, setMapStyle] = useState<MapStyleMode>('google-hybrid');
   const [trailStyle, setTrailStyle] = useState<TrailStyle>('full-glow');
   const [lineWidth, setLineWidth] = useState(4.5);
   const [showVisits, setShowVisits] = useState(true);
@@ -134,8 +140,9 @@ export default function App() {
     ]
   );
 
-  // Fetch CORS-clean Google Static Maps backdrop through our backend proxy
+  // Fetch CORS-clean Google Static Maps backdrop when in Video Studio mode
   useEffect(() => {
+    if (viewMode !== 'studio') return;
     if (mapStyle === 'vector-grid') {
       setBackdropImage(null);
       setBackdropStatus('fallback');
@@ -203,7 +210,7 @@ export default function App() {
         setBackdropStatus('fallback');
         setBackdropMessage(
           msg.includes('not configured')
-            ? 'No server Maps key configured — using Vector Grid'
+            ? 'Enable Static Maps server key on Cloud Run (or run locally with .env)'
             : 'Google Static Map unavailable — using Vector Grid'
         );
       });
@@ -211,10 +218,9 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-    // Intentionally keyed to geographic viewport & map style so cosmetic HUD changes never refetch
-  }, [timeline, preset.staticWidth, preset.staticHeight, mapStyle]);
+  }, [viewMode, timeline, preset.staticWidth, preset.staticHeight, mapStyle]);
 
-  // Smooth preview playback loop
+  // Smooth preview playback loop (loops gracefully for live demonstration)
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
@@ -238,7 +244,6 @@ export default function App() {
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, durationSeconds, speedMultiplier]);
 
-  // Revoke previous exported video blob URL on replace/unmount
   useEffect(() => {
     return () => {
       if (exportResult?.url) URL.revokeObjectURL(exportResult.url);
@@ -255,9 +260,11 @@ export default function App() {
       const d1 = new Date(parsed.startTime).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
       const d2 = new Date(parsed.endTime).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
       setSubtitle(d1 === d2 ? d1.toUpperCase() : `${d1} – ${d2}`.toUpperCase());
+      setActiveVisitId(null);
       setProgress(0);
       setIsPlaying(true);
       setExportResult(null);
+      setViewMode('google-map');
       setUploadOpen(false);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Failed to parse JSON file.');
@@ -270,13 +277,25 @@ export default function App() {
     setTimeline(demo);
     setTitle('Journey Replay');
     setSubtitle('SYNTHETIC GPS TEST TRACK');
+    setActiveVisitId(null);
     setProgress(0);
     setIsPlaying(true);
     setExportResult(null);
+    setViewMode('google-map');
     setUploadOpen(false);
   }, []);
 
+  const handleJumpToVisit = (visit: TimelineVisit) => {
+    const span = Math.max(timeline.endTime - timeline.startTime, 1);
+    const pct = Math.max(0, Math.min(1, (visit.startTime - timeline.startTime) / span));
+    setIsPlaying(false);
+    setProgress(pct);
+    setActiveVisitId(visit.id);
+    setViewMode('google-map');
+  };
+
   const handleStartExport = async () => {
+    setViewMode('studio');
     setExportError(null);
     setIsPlaying(false);
     setExportProgress(0);
@@ -344,19 +363,19 @@ export default function App() {
         <nav className="mode-switch" aria-label="View mode">
           <button
             type="button"
+            className={`mode-tab ${viewMode === 'google-map' ? 'is-active' : ''}`}
+            onClick={() => setViewMode('google-map')}
+          >
+            <MapIcon size={14} />
+            <span>Live Google Map</span>
+          </button>
+          <button
+            type="button"
             className={`mode-tab ${viewMode === 'studio' ? 'is-active' : ''}`}
             onClick={() => setViewMode('studio')}
           >
             <Film size={14} />
             <span>Video Studio</span>
-          </button>
-          <button
-            type="button"
-            className={`mode-tab ${viewMode === 'google-map' ? 'is-active' : ''}`}
-            onClick={() => setViewMode('google-map')}
-          >
-            <MapIcon size={14} />
-            <span>Interactive Map</span>
           </button>
         </nav>
 
@@ -399,7 +418,36 @@ export default function App() {
             </div>
           </div>
 
-          {viewMode === 'studio' ? (
+          {viewMode === 'google-map' ? (
+            <InteractiveGoogleMap
+              timeline={timeline}
+              progress={progress}
+              isPlaying={isPlaying}
+              followCamera={followCamera}
+              onToggleFollow={() => setFollowCamera((v) => !v)}
+              showVisits={showVisits}
+              showAutoPopups={showAutoPopups}
+              onToggleAutoPopups={() => setShowAutoPopups((v) => !v)}
+              colorByMode={colorByMode}
+              accentColor={accentColor}
+              unit={unit}
+              mapType={liveMapType}
+              onMapTypeChange={(t) => {
+                setLiveMapType(t);
+                setMapStyle(
+                  t === 'satellite'
+                    ? 'google-satellite'
+                    : t === 'hybrid'
+                      ? 'google-hybrid'
+                      : t === 'terrain'
+                        ? 'google-terrain'
+                        : 'google-dark'
+                );
+              }}
+              activeVisitId={activeVisitId}
+              onSelectVisit={(v) => setActiveVisitId(v?.id ?? null)}
+            />
+          ) : (
             <VideoStudioCanvas
               timeline={timeline}
               config={config}
@@ -408,21 +456,46 @@ export default function App() {
               backdropStatus={backdropStatus}
               backdropMessage={backdropMessage}
             />
-          ) : (
-            <InteractiveGoogleMap
-              timeline={timeline}
-              progress={progress}
-              followCamera={followCamera}
-              onToggleFollow={() => setFollowCamera((v) => !v)}
-              showVisits={showVisits}
-              colorByMode={colorByMode}
-              accentColor={accentColor}
-            />
           )}
         </section>
 
         {sidebarOpen && (
           <aside className="sidebar" aria-label="Video and map controls">
+            {/* Important Locations along the line */}
+            {timeline.visits.length > 0 && (
+              <div className="panel-card">
+                <h2 className="panel-title">
+                  <MapPin size={13} /> Important Locations ({timeline.visits.length})
+                </h2>
+                <div className="stops-list">
+                  {timeline.visits.slice(0, 12).map((visit, idx) => {
+                    const reached = visit.startTime <= currentTimestamp;
+                    const active = activeVisitId === visit.id;
+                    return (
+                      <button
+                        key={visit.id}
+                        type="button"
+                        className={`stop-item ${active ? 'is-active' : ''} ${reached ? 'is-reached' : ''}`}
+                        onClick={() => handleJumpToVisit(visit)}
+                      >
+                        <span className="stop-num">{idx + 1}</span>
+                        <span className="stop-info">
+                          <strong>{visit.label}</strong>
+                          <small>
+                            {new Date(visit.startTime).toLocaleTimeString(undefined, {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}{' '}
+                            · {visit.durationMinutes} min
+                          </small>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Export Panel */}
             <div className="panel-card">
               <h2 className="panel-title">
@@ -531,12 +604,19 @@ export default function App() {
                 <select
                   id="map-style"
                   value={mapStyle}
-                  onChange={(e) => setMapStyle(e.target.value as MapStyleMode)}
+                  onChange={(e) => {
+                    const next = e.target.value as MapStyleMode;
+                    setMapStyle(next);
+                    if (next === 'google-hybrid') setLiveMapType('hybrid');
+                    else if (next === 'google-satellite') setLiveMapType('satellite');
+                    else if (next === 'google-terrain') setLiveMapType('terrain');
+                    else if (next === 'google-dark' || next === 'google-light') setLiveMapType('roadmap');
+                  }}
                 >
+                  <option value="google-hybrid">Google Maps — Earth Hybrid</option>
+                  <option value="google-satellite">Google Maps — Satellite</option>
                   <option value="google-dark">Google Maps — Dark Cinema</option>
                   <option value="google-light">Google Maps — Clean Light</option>
-                  <option value="google-satellite">Google Maps — Satellite</option>
-                  <option value="google-hybrid">Google Maps — Hybrid</option>
                   <option value="google-terrain">Google Maps — Terrain</option>
                   <option value="vector-grid">Minimal Vector Grid (Offline)</option>
                 </select>
@@ -605,6 +685,14 @@ export default function App() {
                 <label className="toggle-item">
                   <span>Color by Activity Mode</span>
                   <input type="checkbox" checked={colorByMode} onChange={(e) => setColorByMode(e.target.checked)} />
+                </label>
+                <label className="toggle-item">
+                  <span>Auto Location Pop-ups</span>
+                  <input
+                    type="checkbox"
+                    checked={showAutoPopups}
+                    onChange={(e) => setShowAutoPopups(e.target.checked)}
+                  />
                 </label>
                 <label className="toggle-item">
                   <span>Show Stop Markers</span>
@@ -678,7 +766,10 @@ export default function App() {
             type="button"
             className="play-btn"
             onClick={() => {
-              if (progress >= 0.999) setProgress(0);
+              if (progress >= 0.999) {
+                setProgress(0);
+                setActiveVisitId(null);
+              }
               setIsPlaying((v) => !v);
             }}
             aria-label={isPlaying ? 'Pause playback' : 'Play animation'}
@@ -691,6 +782,7 @@ export default function App() {
             onClick={() => {
               setIsPlaying(false);
               setProgress(0);
+              setActiveVisitId(null);
             }}
             aria-label="Restart animation"
             title="Restart"
@@ -719,6 +811,7 @@ export default function App() {
             value={progress}
             onChange={(e) => {
               setIsPlaying(false);
+              setActiveVisitId(null);
               setProgress(Number(e.target.value));
             }}
             className="scrubber-range"
@@ -733,6 +826,7 @@ export default function App() {
           aria-label="Playback speed"
         >
           <option value={0.5}>0.5×</option>
+          <option value={0.75}>0.75×</option>
           <option value={1}>1×</option>
           <option value={2}>2×</option>
           <option value={4}>4×</option>
