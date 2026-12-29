@@ -1,5 +1,8 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { FileJson, Lock, Sparkles, UploadCloud, X } from 'lucide-react';
+
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
+const ALLOWED_EXT_RE = /\.(json|geojson)$/i;
 
 interface DropZoneModalProps {
   isOpen: boolean;
@@ -17,26 +20,73 @@ export function DropZoneModal({
   error,
 }: DropZoneModalProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setLocalError(null);
+      return;
+    }
+    closeBtnRef.current?.focus();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
+
+  const validateAndEmit = (file: File) => {
+    setLocalError(null);
+    if (!ALLOWED_EXT_RE.test(file.name) && file.type !== 'application/json' && file.type !== 'application/geo+json') {
+      setLocalError('Please choose a .json or .geojson timeline file.');
+      return;
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      setLocalError('File exceeds the 25 MB browser safety limit.');
+      return;
+    }
+    onFileSelected(file);
+  };
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
     const file = e.dataTransfer.files?.[0];
-    if (file) onFileSelected(file);
+    if (file) validateAndEmit(file);
   };
 
+  const shownError = localError || error;
+
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="upload-dialog-title">
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="upload-dialog-title"
+      aria-describedby="upload-dialog-desc"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="modal-card">
         <div className="modal-header">
           <div>
             <h2 id="upload-dialog-title">Import Timeline JSON</h2>
-            <p>Drop your Google Timeline or GPS JSON export to animate and render a video.</p>
+            <p id="upload-dialog-desc">
+              Drop your Google Timeline or GPS JSON export (up to 25 MB) to animate in 3D isometric space.
+            </p>
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close import dialog">
+          <button
+            ref={closeBtnRef}
+            type="button"
+            className="icon-btn"
+            onClick={onClose}
+            aria-label="Close import dialog"
+          >
             <X size={18} />
           </button>
         </div>
@@ -55,11 +105,11 @@ export function DropZoneModal({
           <input
             ref={inputRef}
             type="file"
-            accept=".json,.geojson,application/json"
+            accept=".json,.geojson,application/json,application/geo+json"
             hidden
             onChange={(e) => {
               const file = e.target.files?.[0];
-              if (file) onFileSelected(file);
+              if (file) validateAndEmit(file);
               e.target.value = '';
             }}
           />
@@ -67,12 +117,12 @@ export function DropZoneModal({
             <UploadCloud size={28} />
           </div>
           <strong>Drop JSON file here or click to browse</strong>
-          <span>Supports Timeline.json, Records.json, Semantic Location History, GeoJSON, or coordinate arrays</span>
+          <span>Timeline.json, Records.json, Semantic Location History, GeoJSON, or coordinate arrays</span>
         </button>
 
-        {error && (
+        {shownError && (
           <div className="modal-error" role="alert">
-            {error}
+            {shownError}
           </div>
         )}
 
@@ -97,7 +147,7 @@ export function DropZoneModal({
 
         <div className="modal-footer">
           <span className="privacy-note">
-            <Lock size={13} /> Parsed locally in your browser — location history stays on your device.
+            <Lock size={13} /> Parsed 100% locally in your browser — never uploaded.
           </span>
           <button type="button" className="btn btn-secondary" onClick={onLoadDemo}>
             <Sparkles size={14} /> Load Synthetic Test Track

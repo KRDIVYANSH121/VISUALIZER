@@ -26,7 +26,41 @@ export interface TimelineVisit {
   endTime: number;
   label: string;
   address?: string;
+  placeId?: string;
   durationMinutes: number;
+}
+
+export type NetworkNodeKind = 'origin' | 'hub' | 'stop' | 'destination';
+
+export interface NetworkNode {
+  id: string;
+  index: number;
+  lat: number;
+  lng: number;
+  label: string;
+  address?: string;
+  startTime: number;
+  endTime: number;
+  durationMinutes: number;
+  elevation: number; // 0.15..1.0 scaled by dwell time / degree
+  degree: number;
+  accentColor: string;
+  kind: NetworkNodeKind;
+}
+
+export interface NetworkEdge {
+  id: string;
+  fromId: string;
+  toId: string;
+  kind: 'chronological' | 'proximity' | 'return';
+  weight: number; // 0..1
+  color: string;
+  arcHeight: number; // 0..1 for 3D Bezier curve
+}
+
+export interface NetworkGraph {
+  nodes: NetworkNode[];
+  edges: NetworkEdge[];
 }
 
 export interface TimelineBounds {
@@ -69,6 +103,8 @@ export type AspectPreset = 'landscape-720' | 'landscape-1080' | 'portrait-720' |
 
 export type DistanceUnit = 'km' | 'mi';
 
+export type ViewProjection = 'isometric-3d' | 'flat-2d';
+
 export interface VideoExportConfig {
   aspectPreset: AspectPreset;
   width: number;
@@ -89,6 +125,10 @@ export interface VideoExportConfig {
   unit: DistanceUnit;
   title: string;
   subtitle: string;
+  viewProjection?: ViewProjection;
+  showNetworkArcs?: boolean;
+  showDepthOfField?: boolean;
+  showStopPopups?: boolean;
 }
 
 export const ASPECT_PRESETS: Record<

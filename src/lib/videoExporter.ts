@@ -1,4 +1,4 @@
-import type { ParsedTimeline, VideoExportConfig } from '../types/timeline';
+import type { NetworkGraph, ParsedTimeline, VideoExportConfig } from '../types/timeline';
 import { buildProjectedPoints, renderTimelineFrame } from './videoRenderer';
 
 export interface ExportResult {
@@ -25,19 +25,32 @@ function pickSupportedMimeType(): { mimeType: string; extension: string } {
   return { mimeType: 'video/webm', extension: 'webm' };
 }
 
+async function waitForFonts(): Promise<void> {
+  try {
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 1500))]);
+    }
+  } catch {
+    // Graceful fallback if fonts API fails
+  }
+}
+
 export async function exportTimelineVideo(params: {
   timeline: ParsedTimeline;
+  networkGraph?: NetworkGraph;
   config: VideoExportConfig;
   backdropImage: HTMLImageElement | null;
   usingGoogleBackdrop: boolean;
   onProgress: (fraction: number) => void;
   signal: AbortSignal;
 }): Promise<ExportResult> {
-  const { timeline, config, backdropImage, usingGoogleBackdrop, onProgress, signal } = params;
+  const { timeline, networkGraph, config, backdropImage, usingGoogleBackdrop, onProgress, signal } = params;
 
   if (typeof MediaRecorder === 'undefined') {
     throw new Error('Your browser does not support MediaRecorder video export. Try Chrome, Edge, or Firefox.');
   }
+
+  await waitForFonts();
 
   const offscreen = document.createElement('canvas');
   offscreen.width = config.width;
@@ -48,16 +61,15 @@ export async function exportTimelineVideo(params: {
   const projectedData = buildProjectedPoints(timeline, config);
   const { mimeType, extension } = pickSupportedMimeType();
 
-  // Draw initial frame before starting MediaRecorder so frame 0 is crisp
   renderTimelineFrame(
     ctx,
-    { timeline, config, backdropImage, progress: 0, usingGoogleBackdrop },
+    { timeline, networkGraph, config, backdropImage, progress: 0, usingGoogleBackdrop },
     projectedData.points,
     projectedData
   );
 
   const stream = offscreen.captureStream(config.fps);
-  const bitrate = config.width >= 1920 ? 8_000_000 : 4_800_000;
+  const bitrate = config.width >= 1920 ? 8_500_000 : 5_200_000;
   const recorder = new MediaRecorder(stream, {
     mimeType,
     videoBitsPerSecond: bitrate,
@@ -69,9 +81,7 @@ export async function exportTimelineVideo(params: {
   };
 
   const stopPromise = new Promise<Blob>((resolve, reject) => {
-    recorder.onstop = () => {
-      resolve(new Blob(chunks, { type: mimeType }));
-    };
+    recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
     recorder.onerror = (ev) => {
       reject(new Error(`Recording error: ${String((ev as ErrorEvent).message || 'MediaRecorder failed')}`));
     };
@@ -79,14 +89,30 @@ export async function exportTimelineVideo(params: {
 
   recorder.start(250);
 
-  const durationMs = Math.max(2000, config.durationSeconds * 1000);
+  const clampedDuration = Math.min(60, Math.max(2, Number(config.durationSeconds) || 12));
+  const durationMs = clampedDuration * 1000;
   const startWall = performance.now();
+  let holdTimer: number | null = null;
+
+  const stopStreamAndRecorder = () => {
+    if (holdTimer !== null) {
+      window.clearTimeout(holdTimer);
+      holdTimer = null;
+    }
+    if (recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+      } catch {
+        // Already stopping
+      }
+    }
+    stream.getTracks().forEach((t) => t.stop());
+  };
 
   await new Promise<void>((resolve, reject) => {
     const tick = () => {
       if (signal.aborted) {
-        recorder.stop();
-        stream.getTracks().forEach((t) => t.stop());
+        stopStreamAndRecorder();
         reject(new DOMException('Export cancelled', 'AbortError'));
         return;
       }
@@ -94,20 +120,18 @@ export async function exportTimelineVideo(params: {
       const elapsed = performance.now() - startWall;
       const rawProgress = Math.min(1, elapsed / durationMs);
 
-      // Gentle ease-in-out curve feels more cinematic while keeping end frame crisp
       renderTimelineFrame(
         ctx,
-        { timeline, config, backdropImage, progress: rawProgress, usingGoogleBackdrop },
+        { timeline, networkGraph, config, backdropImage, progress: rawProgress, usingGoogleBackdrop },
         projectedData.points,
         projectedData
       );
       onProgress(rawProgress);
 
       if (rawProgress >= 1) {
-        // Hold final frame slightly so players show the completed journey
-        window.setTimeout(() => {
-          if (recorder.state !== 'inactive') recorder.stop();
-          stream.getTracks().forEach((t) => t.stop());
+        holdTimer = window.setTimeout(() => {
+          holdTimer = null;
+          stopStreamAndRecorder();
           resolve();
         }, 350);
         return;
@@ -119,22 +143,18 @@ export async function exportTimelineVideo(params: {
 
   const blob = await stopPromise;
   const url = URL.createObjectURL(blob);
-  return {
-    blob,
-    url,
-    mimeType,
-    extension,
-    sizeBytes: blob.size,
-  };
+  return { blob, url, mimeType, extension, sizeBytes: blob.size };
 }
 
-export function exportCanvasSnapshotPng(
+export async function exportCanvasSnapshotPng(
   timeline: ParsedTimeline,
   config: VideoExportConfig,
   backdropImage: HTMLImageElement | null,
   usingGoogleBackdrop: boolean,
-  progress: number
-): void {
+  progress: number,
+  networkGraph?: NetworkGraph
+): Promise<void> {
+  await waitForFonts();
   const offscreen = document.createElement('canvas');
   offscreen.width = config.width;
   offscreen.height = config.height;
@@ -144,7 +164,7 @@ export function exportCanvasSnapshotPng(
   const projectedData = buildProjectedPoints(timeline, config);
   renderTimelineFrame(
     ctx,
-    { timeline, config, backdropImage, progress, usingGoogleBackdrop },
+    { timeline, networkGraph, config, backdropImage, progress, usingGoogleBackdrop },
     projectedData.points,
     projectedData
   );

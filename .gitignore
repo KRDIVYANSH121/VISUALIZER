@@ -1,9 +1,6 @@
 node_modules/
 dist/
-.env
-.env.local
-.env.*.local
-*.env
+.env*
 !.env.example
 .DS_Store
 *.log
@@ -13,3 +10,4 @@ yarn-error.log*
 pnpm-debug.log*
 .vite/
 coverage/
+.agents/

@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
-import type { ParsedTimeline, VideoExportConfig } from '../types/timeline';
+import type { NetworkGraph, ParsedTimeline, VideoExportConfig } from '../types/timeline';
 import { buildProjectedPoints, renderTimelineFrame } from '../lib/videoRenderer';
 
 interface VideoStudioCanvasProps {
   timeline: ParsedTimeline;
+  networkGraph?: NetworkGraph;
   config: VideoExportConfig;
   progress: number;
   backdropImage: HTMLImageElement | null;
@@ -14,6 +15,7 @@ interface VideoStudioCanvasProps {
 
 export function VideoStudioCanvas({
   timeline,
+  networkGraph,
   config,
   progress,
   backdropImage,
@@ -34,6 +36,7 @@ export function VideoStudioCanvas({
       ctx,
       {
         timeline,
+        networkGraph,
         config,
         backdropImage,
         progress,
@@ -42,11 +45,14 @@ export function VideoStudioCanvas({
       projectedData.points,
       projectedData
     );
-  }, [timeline, config, progress, backdropImage, backdropStatus, projectedData]);
+  }, [timeline, networkGraph, config, progress, backdropImage, backdropStatus, projectedData]);
+
+  const projLabel = (config.viewProjection ?? 'isometric-3d') === 'isometric-3d' ? 'Isometric 3D' : 'Flat 2D';
 
   return (
     <div className="studio-stage">
       <div className="studio-status-strip">
+        <span className="status-chip is-cyan">{projLabel}</span>
         {backdropStatus === 'loading' && (
           <span className="status-chip is-loading">
             <Loader2 size={13} className="spin" /> Loading Google Map backdrop...
@@ -54,12 +60,12 @@ export function VideoStudioCanvas({
         )}
         {backdropStatus === 'google' && (
           <span className="status-chip is-google">
-            <CheckCircle2 size={13} /> Google Maps Backdrop Active · Z{projectedData.zoom}
+            <CheckCircle2 size={13} /> Google Maps Backdrop · Z{projectedData.zoom}
           </span>
         )}
         {backdropStatus === 'fallback' && (
           <span className="status-chip is-fallback">
-            <AlertCircle size={13} /> {backdropMessage ?? 'Minimal Vector Grid Backdrop'}
+            <AlertCircle size={13} /> {backdropMessage ?? 'Isometric 3D Vector Backdrop'}
           </span>
         )}
         <span className="status-chip is-neutral">
@@ -76,7 +82,7 @@ export function VideoStudioCanvas({
           width={config.width}
           height={config.height}
           className="studio-canvas"
-          aria-label="Animated timeline map video preview canvas"
+          aria-label="Animated isometric 3D timeline map video preview canvas"
         />
       </div>
     </div>

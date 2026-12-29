@@ -2,24 +2,28 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   APIProvider,
   AdvancedMarker,
-  InfoWindow,
   Map as GoogleMap,
   Pin,
   useMap,
 } from '@vis.gl/react-google-maps';
-import { AlertTriangle, Crosshair, Globe, Layers, MapPin, Navigation } from 'lucide-react';
+import { AlertTriangle, Box, Crosshair, Globe, Layers, MapPin, Navigation, X } from 'lucide-react';
 import {
   MODE_COLORS,
   MODE_LABELS,
+  type ActivityMode,
   type DistanceUnit,
+  type NetworkGraph,
   type ParsedTimeline,
   type TimelineVisit,
+  type ViewProjection,
 } from '../types/timeline';
+import { buildNetworkGraph } from '../lib/networkGraph';
 
 export type LiveMapType = 'hybrid' | 'satellite' | 'roadmap' | 'terrain';
 
 interface InteractiveGoogleMapProps {
   timeline: ParsedTimeline;
+  networkGraph?: NetworkGraph;
   progress: number;
   isPlaying: boolean;
   followCamera: boolean;
@@ -27,13 +31,17 @@ interface InteractiveGoogleMapProps {
   showVisits: boolean;
   showAutoPopups: boolean;
   onToggleAutoPopups: () => void;
+  showNetworkArcs?: boolean;
   colorByMode: boolean;
   accentColor: string;
   unit: DistanceUnit;
   mapType: LiveMapType;
   onMapTypeChange: (t: LiveMapType) => void;
+  viewProjection?: ViewProjection;
+  onViewProjectionChange?: (mode: ViewProjection) => void;
   activeVisitId: string | null;
   onSelectVisit: (visit: TimelineVisit | null) => void;
+  renderFallback?: (reason: 'missing-key' | 'auth-failure') => React.ReactNode;
 }
 
 function formatDist(km: number, unit: DistanceUnit): string {
@@ -48,22 +56,31 @@ function formatSpeed(kmh: number, unit: DistanceUnit): string {
 
 function TimelineOverlayLayer({
   timeline,
+  networkGraph,
   progress,
   followCamera,
   showVisits,
   showAutoPopups,
+  showNetworkArcs = true,
   colorByMode,
   accentColor,
   unit,
   mapType,
+  viewProjection = 'isometric-3d',
   activeVisitId,
   onSelectVisit,
-}: Omit<InteractiveGoogleMapProps, 'onToggleFollow' | 'onToggleAutoPopups' | 'onMapTypeChange' | 'isPlaying'>) {
+}: Omit<
+  InteractiveGoogleMapProps,
+  'onToggleFollow' | 'onToggleAutoPopups' | 'onMapTypeChange' | 'onViewProjectionChange' | 'isPlaying' | 'renderFallback'
+>) {
   const map = useMap();
-  const [manualVisit, setManualVisit] = useState<TimelineVisit | null>(null);
   const ghostPolylineRef = useRef<google.maps.Polyline | null>(null);
-  const activePolylineRef = useRef<google.maps.Polyline | null>(null);
+  const segLinesRef = useRef<google.maps.Polyline[]>([]);
+  const arcLinesRef = useRef<google.maps.Polyline[]>([]);
   const lastPanRef = useRef<number>(0);
+
+  const graph = useMemo(() => networkGraph ?? buildNetworkGraph(timeline), [networkGraph, timeline]);
+  const nodeById = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n])), [graph.nodes]);
 
   const interpolatedHead = useMemo(() => {
     const pts = timeline.points;
@@ -76,9 +93,7 @@ function TimelineOverlayLayer({
     const b = pts[nextIdx];
     const lat = a.lat + (b.lat - a.lat) * frac;
     const lng = a.lng + (b.lng - a.lng) * frac;
-    const dLat = b.lat - a.lat;
-    const dLng = b.lng - a.lng;
-    const angleDeg = (Math.atan2(dLng, dLat) * 180) / Math.PI;
+    const angleDeg = (Math.atan2(b.lng - a.lng, b.lat - a.lat) * 180) / Math.PI;
     return {
       lat,
       lng,
@@ -91,11 +106,19 @@ function TimelineOverlayLayer({
     };
   }, [timeline.points, progress]);
 
-  // Apply chosen map type (hybrid/satellite/roadmap/terrain) without reloading map
+  // Apply chosen map type & 3D isometric tilt/heading cleanly
   useEffect(() => {
     if (!map) return;
     map.setMapTypeId(mapType);
-  }, [map, mapType]);
+    const tilt = viewProjection === 'isometric-3d' ? 52 : 0;
+    const heading = viewProjection === 'isometric-3d' ? -24 : 0;
+    if (typeof map.moveCamera === 'function') {
+      map.moveCamera({ tilt, heading });
+    } else {
+      map.setTilt(tilt);
+      map.setHeading(heading);
+    }
+  }, [map, mapType, viewProjection]);
 
   // Fit bounds when a new timeline loads
   useEffect(() => {
@@ -107,20 +130,19 @@ function TimelineOverlayLayer({
         north: timeline.bounds.maxLat,
         east: timeline.bounds.maxLng,
       },
-      72
+      78
     );
-    setManualVisit(null);
   }, [map, timeline]);
 
-  // Ghost full-path polyline (dashed look via subtle white/slate line)
+  // Ghost full-path polyline
   useEffect(() => {
     if (!map) return;
     const line = new google.maps.Polyline({
       map,
       path: timeline.points.map((p) => ({ lat: p.lat, lng: p.lng })),
-      strokeColor: '#ffffff',
-      strokeOpacity: 0.35,
-      strokeWeight: 3,
+      strokeColor: '#cbd5e1',
+      strokeOpacity: 0.28,
+      strokeWeight: 2.5,
       geodesic: true,
       zIndex: 2,
     });
@@ -131,41 +153,118 @@ function TimelineOverlayLayer({
     };
   }, [map, timeline]);
 
-  // Progressive glowing active trail polyline
+  // Interconnected network arcs (violet/amber geodesic links between stops)
   useEffect(() => {
-    if (!map || !interpolatedHead) return;
-    const path = timeline.points.slice(0, interpolatedHead.idx + 1).map((p) => ({ lat: p.lat, lng: p.lng }));
-    path.push({ lat: interpolatedHead.lat, lng: interpolatedHead.lng });
-    const strokeColor = colorByMode ? MODE_COLORS[interpolatedHead.mode] : accentColor;
+    for (const l of arcLinesRef.current) l.setMap(null);
+    arcLinesRef.current = [];
+    if (!map || !showNetworkArcs || graph.edges.length === 0) return;
 
-    if (!activePolylineRef.current) {
-      activePolylineRef.current = new google.maps.Polyline({
-        map,
-        path,
-        strokeColor,
-        strokeOpacity: 0.96,
-        strokeWeight: 5.5,
-        geodesic: true,
-        zIndex: 6,
-      });
-    } else {
-      activePolylineRef.current.setOptions({ path, strokeColor });
+    const created: google.maps.Polyline[] = [];
+    for (const edge of graph.edges) {
+      if (edge.kind === 'chronological') continue;
+      const from = nodeById.get(edge.fromId);
+      const to = nodeById.get(edge.toId);
+      if (!from || !to) continue;
+      created.push(
+        new google.maps.Polyline({
+          map,
+          path: [
+            { lat: from.lat, lng: from.lng },
+            { lat: to.lat, lng: to.lng },
+          ],
+          strokeColor: edge.color,
+          strokeOpacity: edge.kind === 'return' ? 0.58 : 0.42,
+          strokeWeight: edge.kind === 'return' ? 2.6 : 1.8,
+          geodesic: true,
+          zIndex: 3,
+        })
+      );
     }
+    arcLinesRef.current = created;
+    return () => {
+      for (const l of created) l.setMap(null);
+      arcLinesRef.current = [];
+    };
+  }, [map, showNetworkArcs, graph.edges, nodeById]);
+
+  // Segmented per-mode neon polylines + outer glow halos (recomputed cleanly only on chunk change)
+  useEffect(() => {
+    for (const l of segLinesRef.current) l.setMap(null);
+    segLinesRef.current = [];
+    if (!map || !interpolatedHead) return;
+
+    const pts = timeline.points;
+    const chunks: { mode: ActivityMode; path: { lat: number; lng: number }[] }[] = [];
+    for (let i = 0; i <= interpolatedHead.idx; i++) {
+      const p = pts[i];
+      const prev = chunks[chunks.length - 1];
+      if (!prev || (colorByMode && prev.mode !== p.mode)) {
+        const startPath = prev ? [prev.path[prev.path.length - 1], { lat: p.lat, lng: p.lng }] : [{ lat: p.lat, lng: p.lng }];
+        chunks.push({ mode: p.mode, path: startPath });
+      } else {
+        prev.path.push({ lat: p.lat, lng: p.lng });
+      }
+    }
+    if (chunks.length > 0) {
+      chunks[chunks.length - 1].path.push({ lat: interpolatedHead.lat, lng: interpolatedHead.lng });
+    }
+
+    const lines: google.maps.Polyline[] = [];
+    for (const chunk of chunks) {
+      if (chunk.path.length < 2) continue;
+      const color = colorByMode ? MODE_COLORS[chunk.mode] : accentColor;
+      // Soft outer halo
+      lines.push(
+        new google.maps.Polyline({
+          map,
+          path: chunk.path,
+          strokeColor: color,
+          strokeOpacity: 0.28,
+          strokeWeight: 12,
+          geodesic: true,
+          zIndex: 5,
+        })
+      );
+      // Crisp neon core
+      lines.push(
+        new google.maps.Polyline({
+          map,
+          path: chunk.path,
+          strokeColor: color,
+          strokeOpacity: 0.96,
+          strokeWeight: 4.5,
+          geodesic: true,
+          zIndex: 7,
+        })
+      );
+    }
+    segLinesRef.current = lines;
+    return () => {
+      for (const l of lines) l.setMap(null);
+      segLinesRef.current = [];
+    };
   }, [map, timeline.points, interpolatedHead, colorByMode, accentColor]);
 
+  // Smooth camera pan when following movement (throttled)
   useEffect(() => {
-    return () => {
-      activePolylineRef.current?.setMap(null);
-      activePolylineRef.current = null;
-    };
-  }, []);
+    if (!map || !followCamera || !interpolatedHead) return;
+    const now = performance.now();
+    if (now - lastPanRef.current < 180) return;
+    lastPanRef.current = now;
+    map.panTo({ lat: interpolatedHead.lat, lng: interpolatedHead.lng });
+  }, [map, followCamera, interpolatedHead]);
 
-  // Automatically identify the most recent important stop near the beacon for auto pop-ups
+  // Center on manually selected visit from sidebar
+  useEffect(() => {
+    if (!map || !activeVisitId) return;
+    const v = timeline.visits.find((x) => x.id === activeVisitId);
+    if (v) map.panTo({ lat: v.lat, lng: v.lng });
+  }, [map, activeVisitId, timeline.visits]);
+
   const autoPopupVisit = useMemo(() => {
     if (!showAutoPopups || !interpolatedHead || timeline.visits.length === 0) return null;
     const totalDur = Math.max(timeline.durationMs, 1);
     const windowMs = Math.max(totalDur * 0.14, 10 * 60_000);
-    // Find latest visit whose startTime <= current timestamp and within active popup window
     let best: TimelineVisit | null = null;
     for (const v of timeline.visits) {
       if (v.startTime <= interpolatedHead.timestamp && interpolatedHead.timestamp - v.startTime <= windowMs) {
@@ -176,52 +275,35 @@ function TimelineOverlayLayer({
   }, [showAutoPopups, interpolatedHead, timeline.visits, timeline.durationMs]);
 
   const displayedVisit = useMemo(() => {
-    if (manualVisit) return manualVisit;
     if (activeVisitId) return timeline.visits.find((v) => v.id === activeVisitId) ?? null;
     return autoPopupVisit;
-  }, [manualVisit, activeVisitId, timeline.visits, autoPopupVisit]);
+  }, [activeVisitId, timeline.visits, autoPopupVisit]);
 
-  // Smoothly pan camera to follow beacon (throttled so movement stays fluid)
-  useEffect(() => {
-    if (!map || !followCamera || !interpolatedHead) return;
-    const now = performance.now();
-    if (now - lastPanRef.current < 180) return;
-    lastPanRef.current = now;
-    map.panTo({ lat: interpolatedHead.lat, lng: interpolatedHead.lng });
-  }, [map, followCamera, interpolatedHead]);
-
-  // Pan to manually selected visit when clicked from sidebar
-  useEffect(() => {
-    if (!map || !activeVisitId) return;
-    const v = timeline.visits.find((x) => x.id === activeVisitId);
-    if (v) map.panTo({ lat: v.lat, lng: v.lng });
-  }, [map, activeVisitId, timeline.visits]);
-
+  const displayedNode = displayedVisit ? nodeById.get(displayedVisit.id) : null;
   const headColor = interpolatedHead ? (colorByMode ? MODE_COLORS[interpolatedHead.mode] : accentColor) : accentColor;
 
   return (
     <>
       {showVisits &&
         timeline.visits.map((visit, idx) => {
+          const node = nodeById.get(visit.id);
           const isReached = !interpolatedHead || visit.startTime <= interpolatedHead.timestamp;
           const isHighlighted = displayedVisit?.id === visit.id;
+          const pinColor = node?.accentColor ?? accentColor;
           return (
             <AdvancedMarker
               key={visit.id}
               position={{ lat: visit.lat, lng: visit.lng }}
               title={visit.label}
               zIndex={isHighlighted ? 25 : isReached ? 12 : 4}
-              onClick={() => {
-                setManualVisit(visit);
-                onSelectVisit(visit);
-              }}
+              onClick={() => onSelectVisit(visit)}
             >
               <Pin
-                background={isHighlighted ? headColor : isReached ? '#0f172a' : '#1e293b'}
-                borderColor={isHighlighted ? '#ffffff' : isReached ? accentColor : '#64748b'}
+                background={isHighlighted ? pinColor : isReached ? '#090e1c' : '#1e293b'}
+                borderColor={isHighlighted ? '#ffffff' : isReached ? pinColor : '#64748b'}
                 glyphColor={isHighlighted ? '#06101b' : '#f8fafc'}
                 glyphText={String(idx + 1)}
-                scale={isHighlighted ? 1.02 : isReached ? 0.86 : 0.68}
+                scale={isHighlighted ? 1.04 : isReached ? 0.86 : 0.68}
               />
             </AdvancedMarker>
           );
@@ -255,45 +337,58 @@ function TimelineOverlayLayer({
         </AdvancedMarker>
       )}
 
+      {/* Dark Glassmorphic Floating Location Popup Card (replaces default white InfoWindow) */}
       {displayedVisit && (
-        <InfoWindow
+        <AdvancedMarker
           position={{ lat: displayedVisit.lat, lng: displayedVisit.lng }}
-          pixelOffset={[0, -34]}
-          headerDisabled={false}
-          onCloseClick={() => {
-            setManualVisit(null);
-            onSelectVisit(null);
-          }}
+          zIndex={40}
         >
-          <div className="map-infowindow">
-            <div className="map-infowindow-badge">
-              <MapPin size={12} /> Important Location
+          <div
+            className="glass-popup-card map-floating-popup"
+            style={{ borderColor: `${displayedNode?.accentColor ?? accentColor}99` }}
+          >
+            <div className="glass-popup-head">
+              <span className="glass-popup-kind" style={{ color: displayedNode?.accentColor ?? accentColor }}>
+                <MapPin size={11} /> {(displayedNode?.kind ?? 'stop').toUpperCase()} · #{(displayedNode?.index ?? 0) + 1}
+              </span>
+              <button
+                type="button"
+                className="glass-popup-close"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectVisit(null);
+                }}
+                aria-label="Close location popup"
+              >
+                <X size={13} />
+              </button>
             </div>
             <h3>{displayedVisit.label}</h3>
-            {displayedVisit.address && <p>{displayedVisit.address}</p>}
-            <p className="map-infowindow-meta">
+            {displayedVisit.address && <p className="glass-popup-addr">{displayedVisit.address}</p>}
+            <p className="glass-popup-meta">
               {new Date(displayedVisit.startTime).toLocaleString(undefined, {
                 month: 'short',
                 day: 'numeric',
                 hour: '2-digit',
                 minute: '2-digit',
               })}{' '}
-              · {displayedVisit.durationMinutes} min stay
+              · {displayedVisit.durationMinutes} min
+              {displayedNode ? ` · ${displayedNode.degree} links` : ''}
             </p>
-            <p className="map-infowindow-coords">
+            <p className="glass-popup-coords">
               {displayedVisit.lat.toFixed(4)}, {displayedVisit.lng.toFixed(4)}
             </p>
           </div>
-        </InfoWindow>
+        </AdvancedMarker>
       )}
     </>
   );
 }
 
 const MAP_TYPES: { id: LiveMapType; label: string; icon: 'globe' | 'layers' }[] = [
+  { id: 'roadmap', label: '3D Dark', icon: 'layers' },
   { id: 'hybrid', label: 'Earth Hybrid', icon: 'globe' },
   { id: 'satellite', label: 'Satellite', icon: 'globe' },
-  { id: 'roadmap', label: 'Dark Map', icon: 'layers' },
   { id: 'terrain', label: 'Terrain', icon: 'layers' },
 ];
 
@@ -301,14 +396,13 @@ export function InteractiveGoogleMap(props: InteractiveGoogleMapProps) {
   const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
   const mapId = import.meta.env.VITE_GOOGLE_MAPS_MAP_ID || 'DEMO_MAP_ID';
   const [authError, setAuthError] = useState<string | null>(null);
+  const viewProjection = props.viewProjection ?? 'isometric-3d';
 
   useEffect(() => {
     const win = window as unknown as { gm_authFailure?: () => void };
     const prev = win.gm_authFailure;
     win.gm_authFailure = () => {
-      setAuthError(
-        'Google Maps authentication failed. Check VITE_GOOGLE_MAPS_API_KEY referrer restrictions and enabled APIs.'
-      );
+      setAuthError('Google Maps authentication failed. Check API key restrictions.');
       prev?.();
     };
     return () => {
@@ -317,15 +411,15 @@ export function InteractiveGoogleMap(props: InteractiveGoogleMapProps) {
   }, []);
 
   if (!apiKey || authError) {
+    if (props.renderFallback) {
+      return <>{props.renderFallback(authError ? 'auth-failure' : 'missing-key')}</>;
+    }
     return (
       <div className="map-fallback-alert" role="alert">
         <AlertTriangle size={24} />
         <div>
           <h3>{authError ? 'Google Maps Authentication Error' : 'Google Maps Client Key Not Configured'}</h3>
-          <p>
-            {authError ??
-              'Add VITE_GOOGLE_MAPS_API_KEY to your .env file to enable the live interactive Google Map.'}
-          </p>
+          <p>{authError ?? 'Add VITE_GOOGLE_MAPS_API_KEY to your .env file to enable live Google Maps.'}</p>
         </div>
       </div>
     );
@@ -339,6 +433,7 @@ export function InteractiveGoogleMap(props: InteractiveGoogleMapProps) {
             defaultCenter={{ lat: props.timeline.bounds.centerLat, lng: props.timeline.bounds.centerLng }}
             defaultZoom={12}
             mapId={mapId}
+            renderingType="VECTOR"
             mapTypeId={props.mapType}
             colorScheme="DARK"
             gestureHandling="greedy"
@@ -351,14 +446,17 @@ export function InteractiveGoogleMap(props: InteractiveGoogleMapProps) {
           >
             <TimelineOverlayLayer
               timeline={props.timeline}
+              networkGraph={props.networkGraph}
               progress={props.progress}
               followCamera={props.followCamera}
               showVisits={props.showVisits}
               showAutoPopups={props.showAutoPopups}
+              showNetworkArcs={props.showNetworkArcs}
               colorByMode={props.colorByMode}
               accentColor={props.accentColor}
               unit={props.unit}
               mapType={props.mapType}
+              viewProjection={viewProjection}
               activeVisitId={props.activeVisitId}
               onSelectVisit={props.onSelectVisit}
             />
@@ -366,12 +464,12 @@ export function InteractiveGoogleMap(props: InteractiveGoogleMapProps) {
         </div>
       </APIProvider>
 
-      {/* Free Google Maps / Earth-style Hybrid switcher */}
       <div className="map-type-bar" role="group" aria-label="Google Map view style">
         {MAP_TYPES.map((t) => (
           <button
             key={t.id}
             type="button"
+            aria-pressed={props.mapType === t.id}
             className={`map-type-chip ${props.mapType === t.id ? 'is-active' : ''}`}
             onClick={() => props.onMapTypeChange(t.id)}
           >
@@ -379,24 +477,37 @@ export function InteractiveGoogleMap(props: InteractiveGoogleMapProps) {
             <span>{t.label}</span>
           </button>
         ))}
+        {props.onViewProjectionChange && (
+          <button
+            type="button"
+            aria-pressed={viewProjection === 'isometric-3d'}
+            className={`map-type-chip ${viewProjection === 'isometric-3d' ? 'is-active' : ''}`}
+            onClick={() =>
+              props.onViewProjectionChange!(viewProjection === 'isometric-3d' ? 'flat-2d' : 'isometric-3d')
+            }
+            title="Toggle 3D isometric tilt and heading"
+          >
+            <Box size={13} />
+            <span>{viewProjection === 'isometric-3d' ? '3D Tilt' : 'Flat 2D'}</span>
+          </button>
+        )}
       </div>
 
-      {/* Follow Camera & Auto-Popup Controls */}
       <div className="map-bottom-pills">
         <button
           type="button"
+          aria-pressed={props.followCamera}
           className={`map-follow-pill ${props.followCamera ? 'is-active' : ''}`}
           onClick={props.onToggleFollow}
-          title="Automatically pan the Google Map to follow the moving beacon"
         >
           <Crosshair size={14} />
           <span>{props.followCamera ? 'Following Movement' : 'Follow Movement'}</span>
         </button>
         <button
           type="button"
+          aria-pressed={props.showAutoPopups}
           className={`map-follow-pill ${props.showAutoPopups ? 'is-active' : ''}`}
           onClick={props.onToggleAutoPopups}
-          title="Automatically open location pop-ups as the beacon reaches stops"
         >
           <MapPin size={14} />
           <span>{props.showAutoPopups ? 'Auto Pop-ups: On' : 'Auto Pop-ups: Off'}</span>

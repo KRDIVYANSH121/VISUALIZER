@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Box,
   Camera,
   Download,
   Film,
   Map as MapIcon,
   MapPin,
+  Network,
   Pause,
   Play,
   RotateCcw,
@@ -24,15 +26,18 @@ import {
   type TimelineVisit,
   type TrailStyle,
   type VideoExportConfig,
+  type ViewProjection,
 } from './types/timeline';
 import { createSyntheticTestTrack, parseTimelineJson } from './lib/timelineParser';
+import { buildNetworkGraph } from './lib/networkGraph';
 import { getMapViewport } from './lib/videoRenderer';
 import { exportCanvasSnapshotPng, exportTimelineVideo, type ExportResult } from './lib/videoExporter';
 import { InteractiveGoogleMap, type LiveMapType } from './components/InteractiveGoogleMap';
+import { IsometricOfflineCanvas } from './components/IsometricOfflineCanvas';
 import { VideoStudioCanvas } from './components/VideoStudioCanvas';
 import { DropZoneModal } from './components/DropZoneModal';
 
-const ACCENT_SWATCHES = ['#38bdf8', '#10b981', '#f59e0b', '#a78bfa', '#f43f5e'];
+const ACCENT_SWATCHES = ['#22d3ee', '#8b5cf6', '#f59e0b', '#10b981', '#f43f5e'];
 
 function formatDuration(ms: number): string {
   const totalMin = Math.max(1, Math.round(ms / 60_000));
@@ -40,8 +45,7 @@ function formatDuration(ms: number): string {
   const mins = totalMin % 60;
   if (hrs >= 24) {
     const days = Math.floor(hrs / 24);
-    const remHrs = hrs % 24;
-    return `${days}d ${remHrs}h`;
+    return `${days}d ${hrs % 24}h`;
   }
   return hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
 }
@@ -53,26 +57,36 @@ function formatDist(km: number, unit: DistanceUnit): string {
 
 export default function App() {
   const [timeline, setTimeline] = useState<ParsedTimeline>(() => createSyntheticTestTrack());
-  // Default directly to real Interactive Google Maps showing animated movement + stop pop-ups
-  const [viewMode, setViewMode] = useState<'studio' | 'google-map'>('google-map');
+  const networkGraph = useMemo(() => buildNetworkGraph(timeline), [timeline]);
+
+  const [viewMode, setViewMode] = useState<'studio' | 'google-map'>('studio');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
-  // Playback state — start animating smoothly right away
-  const [progress, setProgress] = useState(0);
-  const [isPlaying, setIsPlaying] = useState(true);
+  // Respect prefers-reduced-motion for autoplay default
+  const prefersReducedMotion = useMemo(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }, []);
+
+  // Playback state
+  const [progress, setProgress] = useState(prefersReducedMotion ? 0.68 : 0.25);
+  const [isPlaying, setIsPlaying] = useState(!prefersReducedMotion);
   const [speedMultiplier, setSpeedMultiplier] = useState(0.75);
   const [followCamera, setFollowCamera] = useState(true);
   const [showAutoPopups, setShowAutoPopups] = useState(true);
-  const [liveMapType, setLiveMapType] = useState<LiveMapType>('hybrid');
+  const [liveMapType, setLiveMapType] = useState<LiveMapType>('roadmap');
   const [activeVisitId, setActiveVisitId] = useState<string | null>(null);
 
-  // Export & visual configuration
+  // Isometric 3D & Video Export configuration
+  const [viewProjection, setViewProjection] = useState<ViewProjection>('isometric-3d');
+  const [showNetworkArcs, setShowNetworkArcs] = useState(true);
+  const [showDepthOfField, setShowDepthOfField] = useState(true);
   const [aspectPreset, setAspectPreset] = useState<AspectPreset>('landscape-720');
   const [durationSeconds, setDurationSeconds] = useState(18);
   const [fps, setFps] = useState<24 | 30 | 60>(30);
-  const [mapStyle, setMapStyle] = useState<MapStyleMode>('google-hybrid');
+  const [mapStyle, setMapStyle] = useState<MapStyleMode>('vector-grid');
   const [trailStyle, setTrailStyle] = useState<TrailStyle>('full-glow');
   const [lineWidth, setLineWidth] = useState(4.5);
   const [showVisits, setShowVisits] = useState(true);
@@ -80,15 +94,16 @@ export default function App() {
   const [showTitleCard, setShowTitleCard] = useState(true);
   const [showMinimapProgress, setShowMinimapProgress] = useState(true);
   const [colorByMode, setColorByMode] = useState(true);
-  const [accentColor, setAccentColor] = useState('#38bdf8');
+  const [accentColor, setAccentColor] = useState('#22d3ee');
   const [unit, setUnit] = useState<DistanceUnit>('km');
   const [title, setTitle] = useState('Journey Replay');
-  const [subtitle, setSubtitle] = useState('SYNTHETIC GPS TEST TRACK');
+  const [subtitle, setSubtitle] = useState('ISOMETRIC 3D · SYNTHETIC GPS TRACK');
 
-  // Google Static Map backdrop image state (served through /api/static-map for CORS-clean video export)
+  // Google Static Map backdrop state
   const [backdropImage, setBackdropImage] = useState<HTMLImageElement | null>(null);
   const [backdropStatus, setBackdropStatus] = useState<'idle' | 'loading' | 'google' | 'fallback'>('idle');
   const [backdropMessage, setBackdropMessage] = useState<string | null>(null);
+  const backdropUrlRef = useRef<string | null>(null);
 
   // Video export state
   const [isExporting, setIsExporting] = useState(false);
@@ -119,6 +134,10 @@ export default function App() {
       unit,
       title,
       subtitle,
+      viewProjection,
+      showNetworkArcs,
+      showDepthOfField,
+      showStopPopups: showAutoPopups,
     }),
     [
       aspectPreset,
@@ -137,16 +156,23 @@ export default function App() {
       unit,
       title,
       subtitle,
+      viewProjection,
+      showNetworkArcs,
+      showDepthOfField,
+      showAutoPopups,
     ]
   );
 
-  // Fetch CORS-clean Google Static Maps backdrop when in Video Studio mode
+  // Fetch CORS-clean Google Static Maps backdrop when a Google backdrop mode is selected
   useEffect(() => {
-    if (viewMode !== 'studio') return;
     if (mapStyle === 'vector-grid') {
+      if (backdropUrlRef.current) {
+        URL.revokeObjectURL(backdropUrlRef.current);
+        backdropUrlRef.current = null;
+      }
       setBackdropImage(null);
       setBackdropStatus('fallback');
-      setBackdropMessage('Offline Minimal Vector Grid');
+      setBackdropMessage('Isometric 3D Vector Backdrop');
       return;
     }
 
@@ -186,10 +212,9 @@ export default function App() {
             URL.revokeObjectURL(objectUrl);
             return;
           }
-          setBackdropImage((prev) => {
-            if (prev?.src.startsWith('blob:')) URL.revokeObjectURL(prev.src);
-            return img;
-          });
+          if (backdropUrlRef.current) URL.revokeObjectURL(backdropUrlRef.current);
+          backdropUrlRef.current = objectUrl;
+          setBackdropImage(img);
           setBackdropStatus('google');
           setBackdropMessage(null);
         };
@@ -198,29 +223,38 @@ export default function App() {
           if (!cancelled) {
             setBackdropImage(null);
             setBackdropStatus('fallback');
-            setBackdropMessage('Google backdrop unavailable — using Vector Grid');
+            setBackdropMessage('Google backdrop unavailable — using 3D Vector Grid');
           }
         };
         img.src = objectUrl;
       })
-      .catch((err: unknown) => {
+      .catch(() => {
         if (cancelled) return;
-        const msg = err instanceof Error ? err.message : 'Google map server proxy unavailable';
         setBackdropImage(null);
         setBackdropStatus('fallback');
-        setBackdropMessage(
-          msg.includes('not configured')
-            ? 'Enable Static Maps server key on Cloud Run (or run locally with .env)'
-            : 'Google Static Map unavailable — using Vector Grid'
-        );
+        setBackdropMessage('Static Maps key not enabled on host — using 3D Vector Grid');
       });
 
     return () => {
       cancelled = true;
     };
-  }, [viewMode, timeline, preset.staticWidth, preset.staticHeight, mapStyle]);
+    // Intentionally scoped to geographic viewport & map style
+  }, [timeline, preset.staticWidth, preset.staticHeight, mapStyle]);
 
-  // Smooth preview playback loop (loops gracefully for live demonstration)
+  // Revoke blob URLs on unmount
+  useEffect(() => {
+    return () => {
+      if (backdropUrlRef.current) URL.revokeObjectURL(backdropUrlRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (exportResult?.url) URL.revokeObjectURL(exportResult.url);
+    };
+  }, [exportResult]);
+
+  // Smooth playback animation loop
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
@@ -244,12 +278,6 @@ export default function App() {
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, durationSeconds, speedMultiplier]);
 
-  useEffect(() => {
-    return () => {
-      if (exportResult?.url) URL.revokeObjectURL(exportResult.url);
-    };
-  }, [exportResult]);
-
   const handleFileSelected = useCallback(async (file: File) => {
     setUploadError(null);
     try {
@@ -262,28 +290,25 @@ export default function App() {
       setSubtitle(d1 === d2 ? d1.toUpperCase() : `${d1} – ${d2}`.toUpperCase());
       setActiveVisitId(null);
       setProgress(0);
-      setIsPlaying(true);
+      setIsPlaying(!prefersReducedMotion);
       setExportResult(null);
-      setViewMode('google-map');
       setUploadOpen(false);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Failed to parse JSON file.');
     }
-  }, []);
+  }, [prefersReducedMotion]);
 
   const handleLoadDemo = useCallback(() => {
     setUploadError(null);
-    const demo = createSyntheticTestTrack();
-    setTimeline(demo);
+    setTimeline(createSyntheticTestTrack());
     setTitle('Journey Replay');
-    setSubtitle('SYNTHETIC GPS TEST TRACK');
+    setSubtitle('ISOMETRIC 3D · SYNTHETIC GPS TRACK');
     setActiveVisitId(null);
     setProgress(0);
-    setIsPlaying(true);
+    setIsPlaying(!prefersReducedMotion);
     setExportResult(null);
-    setViewMode('google-map');
     setUploadOpen(false);
-  }, []);
+  }, [prefersReducedMotion]);
 
   const handleJumpToVisit = (visit: TimelineVisit) => {
     const span = Math.max(timeline.endTime - timeline.startTime, 1);
@@ -291,7 +316,6 @@ export default function App() {
     setIsPlaying(false);
     setProgress(pct);
     setActiveVisitId(visit.id);
-    setViewMode('google-map');
   };
 
   const handleStartExport = async () => {
@@ -311,6 +335,7 @@ export default function App() {
     try {
       const result = await exportTimelineVideo({
         timeline,
+        networkGraph,
         config,
         backdropImage,
         usingGoogleBackdrop: backdropStatus === 'google' && Boolean(backdropImage),
@@ -330,17 +355,14 @@ export default function App() {
     }
   };
 
-  const handleCancelExport = () => {
-    exportAbortRef.current?.abort();
-  };
-
   const handleSnapshot = () => {
-    exportCanvasSnapshotPng(
+    void exportCanvasSnapshotPng(
       timeline,
       config,
       backdropImage,
       backdropStatus === 'google' && Boolean(backdropImage),
-      progress
+      progress,
+      networkGraph
     );
   };
 
@@ -348,11 +370,11 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      {/* Top Studio Bar */}
+      {/* Floating Glassmorphic Top Bar */}
       <header className="topbar">
         <div className="brand">
           <div className="brand-mark">
-            <Video size={18} />
+            <Network size={18} />
           </div>
           <div className="brand-text">
             <strong>VISUALIZER</strong>
@@ -363,19 +385,21 @@ export default function App() {
         <nav className="mode-switch" aria-label="View mode">
           <button
             type="button"
+            aria-pressed={viewMode === 'studio'}
+            className={`mode-tab ${viewMode === 'studio' ? 'is-active' : ''}`}
+            onClick={() => setViewMode('studio')}
+          >
+            <Box size={14} />
+            <span>3D Isometric Studio</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={viewMode === 'google-map'}
             className={`mode-tab ${viewMode === 'google-map' ? 'is-active' : ''}`}
             onClick={() => setViewMode('google-map')}
           >
             <MapIcon size={14} />
             <span>Live Google Map</span>
-          </button>
-          <button
-            type="button"
-            className={`mode-tab ${viewMode === 'studio' ? 'is-active' : ''}`}
-            onClick={() => setViewMode('studio')}
-          >
-            <Film size={14} />
-            <span>Video Studio</span>
           </button>
         </nav>
 
@@ -387,9 +411,9 @@ export default function App() {
           <button
             type="button"
             className="icon-btn"
-            onClick={() => setSidebarOpen((v) => !v)}
+            aria-expanded={sidebarOpen}
             aria-label={sidebarOpen ? 'Hide controls panel' : 'Show controls panel'}
-            title="Toggle studio controls"
+            onClick={() => setSidebarOpen((v) => !v)}
           >
             <SlidersHorizontal size={16} />
           </button>
@@ -399,35 +423,50 @@ export default function App() {
       {/* Main Workspace */}
       <main className={`workspace ${sidebarOpen ? '' : 'sidebar-collapsed'}`}>
         <section className="stage-area">
-          <div className="stats-ribbon" aria-label="Timeline metrics">
-            <div className="stat-pill">
-              <strong>{timeline.points.length.toLocaleString()}</strong>
-              <span>pts</span>
+          <div className="stats-ribbon" aria-label="Timeline metrics" aria-live="polite">
+            <div className="stat-pill is-cyan">
+              <strong>{networkGraph.nodes.length}</strong>
+              <span>nodes</span>
             </div>
-            <div className="stat-pill">
+            <div className="stat-pill is-violet">
+              <strong>{networkGraph.edges.length}</strong>
+              <span>links</span>
+            </div>
+            <div className="stat-pill is-amber">
               <strong>{formatDist(timeline.totalDistanceKm, unit)}</strong>
-              <span>total</span>
+              <span>distance</span>
             </div>
             <div className="stat-pill">
               <strong>{formatDuration(timeline.durationMs)}</strong>
               <span>span</span>
             </div>
-            <div className="stat-pill">
-              <strong>{timeline.visits.length}</strong>
-              <span>stops</span>
-            </div>
           </div>
 
-          {viewMode === 'google-map' ? (
+          <div className="stage-view" hidden={viewMode !== 'studio'}>
+            <VideoStudioCanvas
+              timeline={timeline}
+              networkGraph={networkGraph}
+              config={config}
+              progress={progress}
+              backdropImage={backdropImage}
+              backdropStatus={backdropStatus}
+              backdropMessage={backdropMessage}
+            />
+          </div>
+
+          {/* Keep Google Map mounted once visited so switching views preserves camera state */}
+          <div className="stage-view" hidden={viewMode !== 'google-map'}>
             <InteractiveGoogleMap
               timeline={timeline}
+              networkGraph={networkGraph}
               progress={progress}
-              isPlaying={isPlaying}
+              isPlaying={isPlaying && viewMode === 'google-map'}
               followCamera={followCamera}
               onToggleFollow={() => setFollowCamera((v) => !v)}
               showVisits={showVisits}
               showAutoPopups={showAutoPopups}
               onToggleAutoPopups={() => setShowAutoPopups((v) => !v)}
+              showNetworkArcs={showNetworkArcs}
               colorByMode={colorByMode}
               accentColor={accentColor}
               unit={unit}
@@ -444,49 +483,65 @@ export default function App() {
                         : 'google-dark'
                 );
               }}
+              viewProjection={viewProjection}
+              onViewProjectionChange={setViewProjection}
               activeVisitId={activeVisitId}
               onSelectVisit={(v) => setActiveVisitId(v?.id ?? null)}
+              renderFallback={(reason) => (
+                <IsometricOfflineCanvas
+                  timeline={timeline}
+                  networkGraph={networkGraph}
+                  progress={progress}
+                  distanceUnit={unit}
+                  activeVisitId={activeVisitId}
+                  autoPopup={showAutoPopups}
+                  trailStyle={trailStyle}
+                  showNetworkArcs={showNetworkArcs}
+                  showDepthOfField={showDepthOfField}
+                  colorByMode={colorByMode}
+                  accentColor={accentColor}
+                  onSelectVisit={(v) => setActiveVisitId(v?.id ?? null)}
+                  statusReason={reason}
+                />
+              )}
             />
-          ) : (
-            <VideoStudioCanvas
-              timeline={timeline}
-              config={config}
-              progress={progress}
-              backdropImage={backdropImage}
-              backdropStatus={backdropStatus}
-              backdropMessage={backdropMessage}
-            />
-          )}
+          </div>
         </section>
 
         {sidebarOpen && (
-          <aside className="sidebar" aria-label="Video and map controls">
-            {/* Important Locations along the line */}
-            {timeline.visits.length > 0 && (
+          <aside className="sidebar" aria-label="Studio controls">
+            {/* Important Data Nodes — displays ALL nodes (scrollable, no truncation) */}
+            {networkGraph.nodes.length > 0 && (
               <div className="panel-card">
                 <h2 className="panel-title">
-                  <MapPin size={13} /> Important Locations ({timeline.visits.length})
+                  <MapPin size={13} /> Data Nodes ({networkGraph.nodes.length})
                 </h2>
                 <div className="stops-list">
-                  {timeline.visits.slice(0, 12).map((visit, idx) => {
-                    const reached = visit.startTime <= currentTimestamp;
-                    const active = activeVisitId === visit.id;
+                  {networkGraph.nodes.map((node) => {
+                    const reached = node.startTime <= currentTimestamp;
+                    const active = activeVisitId === node.id;
+                    const visit = timeline.visits.find((v) => v.id === node.id);
                     return (
                       <button
-                        key={visit.id}
+                        key={node.id}
                         type="button"
+                        aria-current={active ? 'location' : undefined}
                         className={`stop-item ${active ? 'is-active' : ''} ${reached ? 'is-reached' : ''}`}
-                        onClick={() => handleJumpToVisit(visit)}
+                        onClick={() => visit && handleJumpToVisit(visit)}
                       >
-                        <span className="stop-num">{idx + 1}</span>
+                        <span
+                          className="stop-num"
+                          style={{
+                            borderColor: reached || active ? node.accentColor : undefined,
+                            color: reached || active ? node.accentColor : undefined,
+                          }}
+                        >
+                          {node.index + 1}
+                        </span>
                         <span className="stop-info">
-                          <strong>{visit.label}</strong>
+                          <strong>{node.label}</strong>
                           <small>
-                            {new Date(visit.startTime).toLocaleTimeString(undefined, {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}{' '}
-                            · {visit.durationMinutes} min
+                            {node.kind.toUpperCase()} · {node.degree} links · {node.durationMinutes}m
                           </small>
                         </span>
                       </button>
@@ -496,7 +551,7 @@ export default function App() {
               </div>
             )}
 
-            {/* Export Panel */}
+            {/* Video Export */}
             <div className="panel-card">
               <h2 className="panel-title">
                 <Film size={13} /> Export Video
@@ -564,7 +619,11 @@ export default function App() {
                     <span>Encoding video...</span>
                     <span>{Math.round(exportProgress * 100)}%</span>
                   </div>
-                  <button type="button" className="btn btn-danger btn-block" onClick={handleCancelExport}>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-block"
+                    onClick={() => exportAbortRef.current?.abort()}
+                  >
                     <Square size={12} /> Cancel Render
                   </button>
                 </div>
@@ -593,46 +652,22 @@ export default function App() {
               )}
             </div>
 
-            {/* Map & Trail Styling */}
+            {/* 3D & Map Styling */}
             <div className="panel-card">
               <h2 className="panel-title">
-                <MapIcon size={13} /> Map &amp; Trail Style
+                <Box size={13} /> 3D Visuals &amp; Map Style
               </h2>
-
-              <div className="field">
-                <label htmlFor="map-style">Backdrop Style</label>
-                <select
-                  id="map-style"
-                  value={mapStyle}
-                  onChange={(e) => {
-                    const next = e.target.value as MapStyleMode;
-                    setMapStyle(next);
-                    if (next === 'google-hybrid') setLiveMapType('hybrid');
-                    else if (next === 'google-satellite') setLiveMapType('satellite');
-                    else if (next === 'google-terrain') setLiveMapType('terrain');
-                    else if (next === 'google-dark' || next === 'google-light') setLiveMapType('roadmap');
-                  }}
-                >
-                  <option value="google-hybrid">Google Maps — Earth Hybrid</option>
-                  <option value="google-satellite">Google Maps — Satellite</option>
-                  <option value="google-dark">Google Maps — Dark Cinema</option>
-                  <option value="google-light">Google Maps — Clean Light</option>
-                  <option value="google-terrain">Google Maps — Terrain</option>
-                  <option value="vector-grid">Minimal Vector Grid (Offline)</option>
-                </select>
-              </div>
 
               <div className="field-row">
                 <div className="field">
-                  <label htmlFor="trail-style">Trail Mode</label>
+                  <label htmlFor="projection-select">Projection</label>
                   <select
-                    id="trail-style"
-                    value={trailStyle}
-                    onChange={(e) => setTrailStyle(e.target.value as TrailStyle)}
+                    id="projection-select"
+                    value={viewProjection}
+                    onChange={(e) => setViewProjection(e.target.value as ViewProjection)}
                   >
-                    <option value="full-glow">Full Glow</option>
-                    <option value="fade">Soft Fade</option>
-                    <option value="comet">Comet Tail</option>
+                    <option value="isometric-3d">Isometric 3D</option>
+                    <option value="flat-2d">Flat 2D</option>
                   </select>
                 </div>
                 <div className="field">
@@ -649,23 +684,60 @@ export default function App() {
               </div>
 
               <div className="field">
-                <label htmlFor="line-width">
-                  Path Thickness <span>{lineWidth.toFixed(1)}px</span>
-                </label>
-                <input
-                  id="line-width"
-                  type="range"
-                  min={2}
-                  max={10}
-                  step={0.5}
-                  value={lineWidth}
-                  onChange={(e) => setLineWidth(Number(e.target.value))}
-                />
+                <label htmlFor="map-style">Backdrop Style</label>
+                <select
+                  id="map-style"
+                  value={mapStyle}
+                  onChange={(e) => {
+                    const next = e.target.value as MapStyleMode;
+                    setMapStyle(next);
+                    if (next === 'google-hybrid') setLiveMapType('hybrid');
+                    else if (next === 'google-satellite') setLiveMapType('satellite');
+                    else if (next === 'google-terrain') setLiveMapType('terrain');
+                    else if (next === 'google-dark' || next === 'google-light') setLiveMapType('roadmap');
+                  }}
+                >
+                  <option value="vector-grid">Isometric 3D City Grid (Dark Navy)</option>
+                  <option value="google-dark">Google Maps — Dark Cinema</option>
+                  <option value="google-hybrid">Google Maps — Earth Hybrid</option>
+                  <option value="google-satellite">Google Maps — Satellite</option>
+                  <option value="google-terrain">Google Maps — Terrain</option>
+                  <option value="google-light">Google Maps — Clean Light</option>
+                </select>
+              </div>
+
+              <div className="field-row">
+                <div className="field">
+                  <label htmlFor="trail-style">Trail Mode</label>
+                  <select
+                    id="trail-style"
+                    value={trailStyle}
+                    onChange={(e) => setTrailStyle(e.target.value as TrailStyle)}
+                  >
+                    <option value="full-glow">Neon Full Glow</option>
+                    <option value="fade">Soft Fade</option>
+                    <option value="comet">Comet Tail</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="line-width">
+                    Width <span>{lineWidth.toFixed(1)}px</span>
+                  </label>
+                  <input
+                    id="line-width"
+                    type="range"
+                    min={2}
+                    max={10}
+                    step={0.5}
+                    value={lineWidth}
+                    onChange={(e) => setLineWidth(Number(e.target.value))}
+                  />
+                </div>
               </div>
 
               {!colorByMode && (
                 <div className="field">
-                  <label>Trail Color</label>
+                  <label>Neon Accent</label>
                   <div className="swatches">
                     {ACCENT_SWATCHES.map((c) => (
                       <button
@@ -683,6 +755,22 @@ export default function App() {
 
               <div className="toggle-list">
                 <label className="toggle-item">
+                  <span>Interconnected Node Arcs</span>
+                  <input
+                    type="checkbox"
+                    checked={showNetworkArcs}
+                    onChange={(e) => setShowNetworkArcs(e.target.checked)}
+                  />
+                </label>
+                <label className="toggle-item">
+                  <span>Depth of Field Haze</span>
+                  <input
+                    type="checkbox"
+                    checked={showDepthOfField}
+                    onChange={(e) => setShowDepthOfField(e.target.checked)}
+                  />
+                </label>
+                <label className="toggle-item">
                   <span>Color by Activity Mode</span>
                   <input type="checkbox" checked={colorByMode} onChange={(e) => setColorByMode(e.target.checked)} />
                 </label>
@@ -695,7 +783,7 @@ export default function App() {
                   />
                 </label>
                 <label className="toggle-item">
-                  <span>Show Stop Markers</span>
+                  <span>Show Node Pillars / Pins</span>
                   <input type="checkbox" checked={showVisits} onChange={(e) => setShowVisits(e.target.checked)} />
                 </label>
                 <label className="toggle-item">
@@ -707,7 +795,7 @@ export default function App() {
                   <input type="checkbox" checked={showTitleCard} onChange={(e) => setShowTitleCard(e.target.checked)} />
                 </label>
                 <label className="toggle-item">
-                  <span>Top Progress Bar</span>
+                  <span>Progress Bar</span>
                   <input
                     type="checkbox"
                     checked={showMinimapProgress}
@@ -759,7 +847,7 @@ export default function App() {
         )}
       </main>
 
-      {/* Bottom Playback Timeline Bar */}
+      {/* Bottom Floating Glassmorphic Playback Dock */}
       <footer className="playback-bar">
         <div className="playback-controls">
           <button

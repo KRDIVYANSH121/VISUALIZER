@@ -1,6 +1,7 @@
 .git/
 .gitignore
 .env*
+.agents/
 .next/cache/
 node_modules/.cache/
 .cache/
