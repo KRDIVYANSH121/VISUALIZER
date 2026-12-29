@@ -9,8 +9,8 @@ import type {
 
 const EARTH_RADIUS_KM = 6371;
 const MAX_RENDER_POINTS = 4500;
-const MAX_RAW_INPUT_CHARS = 25 * 1024 * 1024;
-const MAX_RAW_POINTS = 250_000;
+const MAX_RAW_INPUT_CHARS = 100 * 1024 * 1024;
+const MAX_RAW_POINTS = 500_000;
 const MAX_SEGMENTS = 50_000;
 const MAX_VISITS_RAW = 5_000;
 const MAX_LABEL_LENGTH = 80;
@@ -387,7 +387,7 @@ export function buildParsedTimeline(
 
 export function parseTimelineJson(rawText: string, sourceName = 'timeline.json', accuracyLimitMeters = 1200): ParsedTimeline {
   if (typeof rawText !== 'string' || rawText.length > MAX_RAW_INPUT_CHARS) {
-    throw new Error('Timeline JSON exceeds the maximum supported size (25 MB).');
+    throw new Error('Timeline JSON exceeds the maximum supported size (100 MB).');
   }
 
   let data: unknown;

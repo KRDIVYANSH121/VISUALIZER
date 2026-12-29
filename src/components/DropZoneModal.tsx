@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FileJson, Lock, Sparkles, UploadCloud, X } from 'lucide-react';
 
-const MAX_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_FILE_BYTES = 100 * 1024 * 1024;
 const ALLOWED_EXT_RE = /\.(json|geojson)$/i;
 
 interface DropZoneModalProps {
@@ -46,7 +46,7 @@ export function DropZoneModal({
       return;
     }
     if (file.size > MAX_FILE_BYTES) {
-      setLocalError('File exceeds the 25 MB browser safety limit.');
+      setLocalError('File exceeds the 100 MB browser safety limit.');
       return;
     }
     onFileSelected(file);
@@ -77,7 +77,7 @@ export function DropZoneModal({
           <div>
             <h2 id="upload-dialog-title">Import Timeline JSON</h2>
             <p id="upload-dialog-desc">
-              Drop your Google Timeline or GPS JSON export (up to 25 MB) to animate in 3D isometric space.
+              Drop your Google Timeline or GPS JSON export (up to 100 MB) to animate on Google Maps.
             </p>
           </div>
           <button

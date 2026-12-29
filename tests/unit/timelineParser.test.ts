@@ -199,7 +199,7 @@ describe('parser security and error handling', () => {
   test('rejects invalid JSON, oversized input, and unrecognized structure', () => {
     expect(() => parseTimelineJson('{bad json')).toThrow('Invalid JSON');
     expect(() => parseTimelineJson('{}')).toThrow('Unrecognized JSON structure');
-    expect(() => parseTimelineJson(' '.repeat(25 * 1024 * 1024 + 1))).toThrow('25 MB');
+    expect(() => parseTimelineJson(' '.repeat(100 * 1024 * 1024 + 1))).toThrow('100 MB');
   });
 
   test('explains clearly when accuracy filter drops valid points', () => {
