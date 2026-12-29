@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   APIProvider,
+  APILoadingStatus,
   AdvancedMarker,
   Map as GoogleMap,
   Pin,
+  useApiLoadingStatus,
   useMap,
 } from '@vis.gl/react-google-maps';
 import { AlertTriangle, Box, Crosshair, Globe, Layers, MapPin, Navigation, X } from 'lucide-react';
@@ -386,11 +388,23 @@ function TimelineOverlayLayer({
 }
 
 const MAP_TYPES: { id: LiveMapType; label: string; icon: 'globe' | 'layers' }[] = [
-  { id: 'roadmap', label: '3D Dark', icon: 'layers' },
   { id: 'hybrid', label: 'Earth Hybrid', icon: 'globe' },
   { id: 'satellite', label: 'Satellite', icon: 'globe' },
+  { id: 'roadmap', label: '3D Dark', icon: 'layers' },
   { id: 'terrain', label: 'Terrain', icon: 'layers' },
 ];
+
+function MapStatusWatcher({ onFailure }: { onFailure: (msg: string) => void }) {
+  const status = useApiLoadingStatus();
+  useEffect(() => {
+    if (status === APILoadingStatus.AUTH_FAILURE) {
+      onFailure('Google Maps authentication failed. Check API key restrictions.');
+    } else if (status === APILoadingStatus.FAILED) {
+      onFailure('Google Maps could not be reached from this network.');
+    }
+  }, [status, onFailure]);
+  return null;
+}
 
 export function InteractiveGoogleMap(props: InteractiveGoogleMapProps) {
   const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
@@ -428,12 +442,12 @@ export function InteractiveGoogleMap(props: InteractiveGoogleMapProps) {
   return (
     <div className="interactive-map-shell">
       <APIProvider apiKey={apiKey} language="en">
+        <MapStatusWatcher onFailure={setAuthError} />
         <div className="interactive-map-canvas">
           <GoogleMap
             defaultCenter={{ lat: props.timeline.bounds.centerLat, lng: props.timeline.bounds.centerLng }}
             defaultZoom={12}
             mapId={mapId}
-            renderingType="VECTOR"
             mapTypeId={props.mapType}
             colorScheme="DARK"
             gestureHandling="greedy"

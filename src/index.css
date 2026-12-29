@@ -357,10 +357,11 @@ a:focus-visible {
 
 .map-type-bar {
   position: absolute;
-  top: 12px;
-  right: 58px;
+  bottom: 24px;
+  right: 54px;
   display: inline-flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 5px;
   z-index: 8;
 }
@@ -689,7 +690,7 @@ a:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 210px;
+  max-height: 272px;
   overflow-y: auto;
 }
 
@@ -1143,9 +1144,11 @@ a:focus-visible {
     border-top: 1px solid var(--border-glass);
   }
   .map-type-bar {
-    top: 48px;
+    top: auto;
+    bottom: 66px;
     left: 14px;
     right: auto;
+    justify-content: flex-start;
   }
   .brand-text span,
   .mode-tab span {

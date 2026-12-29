@@ -59,7 +59,7 @@ export default function App() {
   const [timeline, setTimeline] = useState<ParsedTimeline>(() => createSyntheticTestTrack());
   const networkGraph = useMemo(() => buildNetworkGraph(timeline), [timeline]);
 
-  const [viewMode, setViewMode] = useState<'studio' | 'google-map'>('studio');
+  const [viewMode, setViewMode] = useState<'studio' | 'google-map'>('google-map');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -71,12 +71,12 @@ export default function App() {
   }, []);
 
   // Playback state
-  const [progress, setProgress] = useState(prefersReducedMotion ? 0.68 : 0.25);
+  const [progress, setProgress] = useState(prefersReducedMotion ? 0.68 : 0);
   const [isPlaying, setIsPlaying] = useState(!prefersReducedMotion);
   const [speedMultiplier, setSpeedMultiplier] = useState(0.75);
   const [followCamera, setFollowCamera] = useState(true);
   const [showAutoPopups, setShowAutoPopups] = useState(true);
-  const [liveMapType, setLiveMapType] = useState<LiveMapType>('roadmap');
+  const [liveMapType, setLiveMapType] = useState<LiveMapType>('hybrid');
   const [activeVisitId, setActiveVisitId] = useState<string | null>(null);
 
   // Isometric 3D & Video Export configuration
@@ -86,7 +86,7 @@ export default function App() {
   const [aspectPreset, setAspectPreset] = useState<AspectPreset>('landscape-720');
   const [durationSeconds, setDurationSeconds] = useState(18);
   const [fps, setFps] = useState<24 | 30 | 60>(30);
-  const [mapStyle, setMapStyle] = useState<MapStyleMode>('vector-grid');
+  const [mapStyle, setMapStyle] = useState<MapStyleMode>('google-hybrid');
   const [trailStyle, setTrailStyle] = useState<TrailStyle>('full-glow');
   const [lineWidth, setLineWidth] = useState(4.5);
   const [showVisits, setShowVisits] = useState(true);
@@ -97,7 +97,7 @@ export default function App() {
   const [accentColor, setAccentColor] = useState('#22d3ee');
   const [unit, setUnit] = useState<DistanceUnit>('km');
   const [title, setTitle] = useState('Journey Replay');
-  const [subtitle, setSubtitle] = useState('ISOMETRIC 3D · SYNTHETIC GPS TRACK');
+  const [subtitle, setSubtitle] = useState('GOOGLE MAPS · EARTH HYBRID');
 
   // Google Static Map backdrop state
   const [backdropImage, setBackdropImage] = useState<HTMLImageElement | null>(null);
@@ -302,7 +302,7 @@ export default function App() {
     setUploadError(null);
     setTimeline(createSyntheticTestTrack());
     setTitle('Journey Replay');
-    setSubtitle('ISOMETRIC 3D · SYNTHETIC GPS TRACK');
+    setSubtitle('GOOGLE MAPS · EARTH HYBRID');
     setActiveVisitId(null);
     setProgress(0);
     setIsPlaying(!prefersReducedMotion);
