@@ -1,74 +1,130 @@
-# VISUALIZER
+# graph-chat-rs
 
-An interactive **Google Maps & Canvas JSON Timeline Map Visualizer** that turns your location history JSON files into smooth, cinematic animated videos (**MP4 / WebM**) and high-resolution **PNG snapshots** right in your browser.
+An **offline-first, pure Rust (`std` only) text-based roleplay simulator** powered by a **local pretrained world-lore & n-gram model** and a **persistent spreading-activation graph memory** (`KnowledgeGraph`) using a **Hybrid Graph-RAG** narrator/GM engine.
 
-## Features
+> **Zero External APIs • Zero External Crates:** `graph-chat-rs` makes no network calls, requires no API keys, and has an empty `[dependencies]` section in `Cargo.toml`. All world lore, character/inventory/location tracking, story continuity, text continuation, and save persistence run locally on your machine.
 
-- **Universal JSON Timeline Parser (100% Client-Side for Privacy)**
-  - Google Maps On-Device **`Timeline.json`** (`semanticSegments`, `timelinePath`, `visit`, `activity`)
-  - Google Takeout **`Records.json`** (`locations` with `latitudeE7` / `longitudeE7`)
-  - Google Takeout **Semantic Location History** (`timelineObjects`, `activitySegment`, `placeVisit`)
-  - **GeoJSON** (`FeatureCollection`, `Feature`, `LineString`, `MultiPoint`, `Point`)
-  - **Generic JSON arrays** (`[{ lat, lng, timestamp, mode, label }]`)
-  - Built-in **Synthetic GPS Test Track** for instant preview without uploading personal data
-- **Google Maps Integration (Two-Key Architecture)**
-  - **Interactive Map Mode** powered by `@vis.gl/react-google-maps` with `AdvancedMarker`, progressive glowing polylines, stop info windows, and camera follow mode
-  - **Video Studio Mode** fetches CORS-clean Google Maps Static API backdrops through the bundled `server.js` proxy (preserving Google watermark/attribution) and aligns timeline coordinates with Web Mercator pixel accuracy
-  - Supports **Dark Cinema**, **Clean Light**, **Satellite**, **Hybrid**, **Terrain**, and **Minimal Vector Grid (Offline)** backdrops
-- **Video Rendering & Export**
-  - Aspect presets: `16:9 HD (1280×720)`, `16:9 Full HD (1920×1080)`, `9:16 Vertical (720×1280)`, and `1:1 Square (1080×1080)`
-  - Trail modes: **Full Glow**, **Soft Fade**, and **Comet Tail**
-  - Optional activity color-coding (Walking, Cycling, Driving, Transit, Flight), visit checkpoint blooms, live telemetry HUD (date, distance, speed, mode), custom title/subtitle, and progress bar
-  - Exports directly via browser `MediaRecorder` (`MP4/H.264` where supported, otherwise `WebM VP9/VP8`) plus instant **PNG** frame snapshots
+---
 
-## Quick Start
+## Architecture
 
-### 1. Install dependencies
-
-```bash
-npm install
-# or with Bun
-bun install
+```mermaid
+flowchart LR
+    P["Player Input / Action (CLI / REPL)"] --> GM["Hybrid Graph-RAG Narrator / GM (src/chat.rs)"]
+    GM -->|"1. Record Turn & Auto-extract RP Facts"| G["World & Story Graph Memory (src/memory.rs)"]
+    GM -->|"2. Spreading Activation (multi-hop BFS)"| G
+    GM -->|"3. BM25-style TF-IDF & N-gram Flavor"| M["Local Pretrained Lore Model (src/model.rs)"]
+    B["Built-in Offline Lore & RP Mechanics (src/corpus.rs)"] -->|"Initial Pretraining"| M
+    L["Custom Lore Packs (--train / /train)"] -->|"Incremental Ingest"| M
+    L -->|"World Facts & Entity Links"| G
+    G <-->|"Escaped TSV"| GDB[("data/graph.db")]
+    M <-->|"Escaped Checkpoint"| MCKPT[("data/model.ckpt")]
+    GM --> R["Grounded GM Narration + Provenance"]
 ```
 
-### 2. Configure Google Maps API Keys (Optional — offline grid works without keys)
+### Module Layout
 
-Copy `.env.example` to `.env`:
+| File | Responsibility |
+| --- | --- |
+| `src/tokenizer.rs` | Lowercase tokenization, sentence splitting, stopword filtering, bigrams, Jaccard & cosine TF similarity |
+| `src/memory.rs` | `KnowledgeGraph` (`Node`, `Edge`, `NodeKind`, `EdgeKind`), deduplication, edge reinforcement, auto-extracted RP facts (name, class/role, carried items, visited places, met NPCs), spreading activation, decay, TSV persistence |
+| `src/corpus.rs` | Built-in offline world lore & RP mechanics corpus (settings, NPCs, factions, items, quests, exploration/stealth/combat cues) + custom lore file loader (`topic\|text` or paragraph-separated) |
+| `src/model.rs` | `LocalModel` with BM25-inspired TF-IDF lore scoring, bigram/trigram language model, seeded continuation generator, checkpoint persistence |
+| `src/chat.rs` | `ChatbotEngine` acting as an offline GM/narrator combining RP actions (`look`, `go`/`enter`, `take`, `inventory`, `talk`, `*emotes*`), story memory recall, hybrid Graph-RAG retrieval, turn provenance (`DerivedFrom` edges), `/teach`, and `/train` |
+| `src/main.rs` | Zero-dependency CLI flags and interactive roleplay REPL |
 
-```bash
-cp .env.example .env
-```
+---
 
-Fill in your restricted keys:
+## Build & Run
 
-- `VITE_GOOGLE_MAPS_API_KEY` — Browser/Client key restricted by HTTP referrer to **Maps JavaScript API**
-- `VITE_GOOGLE_MAPS_MAP_ID` — Cloud Map ID or `DEMO_MAP_ID`
-- `GOOGLE_MAPS_API_KEY` — Server-only key (never prefix with `VITE_`) restricted by server IP to **Maps Static API** and **Geocoding API**
-
-> Never commit `.env` with real API keys. Restrict your keys in [Google Cloud Console](https://console.cloud.google.com/google/maps-apis/credentials?utm_campaign=gmp_git_agentskills_v1).
-
-### 3. Run in development
-
-Start the backend proxy and Vite dev server in separate terminals:
+Requires Rust 1.65+ (edition 2021).
 
 ```bash
-npm run server   # http://localhost:3001 (/api/static-map, /api/geocode)
-npm run dev      # http://localhost:5173
+# Build
+cargo build --release
+
+# Run unit tests
+cargo test
+
+# Start interactive roleplay session (saves state in ./data)
+cargo run
 ```
 
-### 4. Production build & run
+---
+
+## CLI Flags
+
+| Flag | Description |
+| --- | --- |
+| `--data-dir <dir>` | Campaign save directory holding `model.ckpt` and `graph.db` (default: `./data`) |
+| `--train <file>` | Ingest a custom local lore file (`topic\|text` lines or blank-line paragraphs) and save |
+| `--ask "<prompt>"` | Send a single RP action or question, print GM reply + metadata, and save turn memory |
+| `--stats` | Display local lore model and world graph memory statistics |
+| `--reset` | Delete saved campaign state and re-initialize from the built-in lore corpus |
+| `-h`, `--help` | Show CLI usage information |
+
+When no one-shot flag (`--reset`, `--train`, `--ask`, `--stats`) is supplied, `graph-chat-rs` launches the interactive roleplay REPL.
+
+### One-Shot Examples
 
 ```bash
-npm run build
-npm start        # Serves dist/ and /api/* on PORT (default 8080)
+cargo run -- --ask "I am Lyra, a wandering ranger"
+cargo run -- --ask "I enter the tavern and look around"
+cargo run -- --ask "What is my name?"
+cargo run -- --train ./my_world_lore.txt --stats
+cargo run -- --data-dir ./campaign-2 --reset
 ```
 
-## Privacy
+---
 
-Uploaded JSON timeline files are parsed **entirely in your browser**. Coordinates are not uploaded to any third-party database. When using Google Maps Static API backdrops, only the computed bounding viewport center and zoom level are requested through the local `/api/static-map` proxy to retrieve the map backdrop image.
+## REPL Commands
 
-## Legal & Terms Notice
+| Command | Description |
+| --- | --- |
+| `/help` | List interactive roleplay and memory commands |
+| `/stats` | Show local lore model and world graph memory counts |
+| `/graph [n]` | Summarize up to `n` nodes in the world/story graph (default: `12`) |
+| `/search <query>` | Run multi-hop spreading-activation recall over lore and story memory |
+| `/teach <fact>` | Add a canon world fact or campaign note to graph memory and the local model |
+| `/train <path>` | Ingest a local lore pack (`topic\|text` or blank-line paragraphs) |
+| `/continue <seed>` | Generate lore/story continuation text from the local trigram/bigram model |
+| `/decay` | Apply gentle memory weight decay (`factor=0.95`, `min_weight=0.10`) |
+| `/save` | Persist `model.ckpt` and `graph.db` to the save directory |
+| `/reset` | Reset campaign state to the built-in pretrained lore corpus |
+| `/quit`, `/exit` | Save campaign state and exit (also saves automatically on EOF) |
 
-- Usage of Google Maps Platform products and services may incur costs against your Google Cloud project billing account.
-- Restrict your API keys (HTTP referrers for client keys, IP restrictions for server keys, and designated APIs): https://docs.cloud.google.com/api-keys/docs/add-restrictions-api-keys
-- Use of Google Maps features is subject to the [Google Maps Platform Terms of Service](https://cloud.google.com/maps-platform/terms?utm_campaign=gmp_git_agentskills_v1) and applicable regional terms (including Prohibited Territories).
+Normal RP inputs print the GM narration followed by a compact provenance line:
+
+```text
+[mode: graph-rag | graph_hits: 3 | conf: 0.78 | sources: tavern, ranger]
+```
+
+---
+
+## Example Roleplay Session
+
+```text
+player> My name is Lyra and I am a ranger
+gm> Noted in the chronicle — Lyra, a ranger.
+  [mode: intent | graph_hits: 1 | conf: 0.90 | sources: user-memory]
+
+player> I enter the lantern-lit tavern and look around
+gm> ...
+  [mode: graph-rag | graph_hits: 3 | conf: 0.76 | sources: tavern, market]
+
+player> /teach The innkeeper hides a brass key behind the hearthstone.
+Learned fact as graph node #58 and updated local model.
+
+player> What do you remember about the innkeeper?
+gm> The innkeeper hides a brass key behind the hearthstone.
+  [mode: memory-recall | graph_hits: 2 | conf: 0.88 | sources: user-taught]
+
+player> /quit
+State saved. Goodbye.
+```
+
+---
+
+## Incremental Roadmap
+
+See [ROADMAP.md](./ROADMAP.md) for the multi-day plan to expand lore packs, embeddings, character sheets, typed world/NPC graph edges, scene state machines, dice/skill checks, save slots, evaluation benchmarks, and a live localhost graph viewer.
